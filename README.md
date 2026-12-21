@@ -1,10 +1,6 @@
 # DevOps Incident & Post-Mortem Tracker
 
-A full-stack **MERN** web application built to help engineering and DevOps teams log production incidents, monitor severity and investigation status, and document root-cause post-mortem notes in one centralized dashboard.
-
-- **Candidate:** Bhataria Vatsal Nileshbhai
-- **Assessment:** Software Developer Intern — Frigga Cloud Labs
-- **Repository:** https://github.com/VatsalBhataria/devops-incident-tracker
+A centralized MERN stack dashboard for logging production incidents, tracking severity and investigation status, and documenting root-cause post-mortem notes.
 
 ---
 
@@ -302,7 +298,7 @@ When running **CodeZero → `review all changes`** (`planning` mode, `Code-Zero`
 
 ## Known Limitations & Future Improvements
 
-- **No authentication/authorization:** Any user with access to the UI or API can create, edit, or delete incidents (suitable for a single-team assessment scope; JWT/role-based auth would be the next step for production).
+- **No authentication/authorization:** Any user with access to the UI or API can create, edit, or delete incidents (suitable for a single-team internal workflow; JWT/role-based auth would be the next step for production).
 - **No pagination:** `GET /api/incidents` returns all matching incidents. Adding `page`/`limit` pagination is recommended for very large datasets.
 - **Screenshot timing:** `dashboard.png` and `incident-modal.png` were captured before the final badge CSS and header refresh-button polish; running the updated app locally will show the colored severity/status pills, service pills, and inline delete confirmation.
 - **Future enhancements:** Incident timeline/comments, Slack/email alert webhooks, CSV/Markdown post-mortem export, and Docker Compose setup.
