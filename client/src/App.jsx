@@ -1,25 +1,24 @@
-import { useEffect, useState } from 'react';
-import { Plus, Pencil, Trash2, AlertTriangle } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Plus, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
 import {
   fetchIncidents,
+  fetchIncidentStats,
   createIncident,
   updateIncident,
   deleteIncident,
 } from './services/api';
-
-const EMPTY_FORM = {
-  title: '',
-  service: '',
-  severity: 'Medium',
-  status: 'Open',
-  description: '',
-  rootCause: '',
-};
+import { EMPTY_INCIDENT_FORM, INITIAL_STATS } from './constants/incidents';
+import StatsGrid from './components/StatsGrid';
+import FilterBar from './components/FilterBar';
+import IncidentCard from './components/IncidentCard';
+import IncidentModal from './components/IncidentModal';
 
 export default function App() {
   const [incidents, setIncidents] = useState([]);
+  const [stats, setStats] = useState(INITIAL_STATS);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [toast, setToast] = useState('');
 
   // Filters
   const [search, setSearch] = useState('');
@@ -29,35 +28,91 @@ export default function App() {
   // Modal & Form
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState(null);
-  const [formData, setFormData] = useState(EMPTY_FORM);
+  const [formData, setFormData] = useState(EMPTY_INCIDENT_FORM);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const loadIncidents = async () => {
+  const showToast = useCallback((message) => {
+    setToast(message);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => setToast(''), 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const loadStats = useCallback(async (signal) => {
+    try {
+      const res = await fetchIncidentStats({ signal });
+      setStats(res.data);
+    } catch (err) {
+      if (err.code === 'ERR_CANCELED') return;
+      // Stats error is non-fatal; list loader handles main API error state
+    }
+  }, []);
+
+  const loadIncidents = useCallback(async (signal) => {
     try {
       setLoading(true);
       setError('');
-      const res = await fetchIncidents({
-        search: search || undefined,
-        status: statusFilter !== 'All' ? statusFilter : undefined,
-        severity: severityFilter !== 'All' ? severityFilter : undefined,
-      });
+      const res = await fetchIncidents(
+        {
+          search: search.trim() || undefined,
+          status: statusFilter !== 'All' ? statusFilter : undefined,
+          severity: severityFilter !== 'All' ? severityFilter : undefined,
+        },
+        { signal }
+      );
       setIncidents(res.data);
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to load incidents. Is the server running?');
+      if (err.code === 'ERR_CANCELED') return;
+      setError(
+        err.response?.data?.message ||
+          'Failed to load incidents. Ensure the backend server is running and MongoDB is connected.'
+      );
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
-  };
+  }, [search, statusFilter, severityFilter]);
 
   useEffect(() => {
-    const timer = setTimeout(loadIncidents, 200);
-    return () => clearTimeout(timer);
-  }, [search, statusFilter, severityFilter]);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      loadIncidents(controller.signal);
+    }, 200);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadIncidents]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchIncidentStats({ signal: controller.signal })
+      .then((res) => setStats(res.data))
+      .catch((err) => {
+        if (err.code === 'ERR_CANCELED') return;
+      });
+    return () => controller.abort();
+  }, []);
+
+  const refreshAll = async () => {
+    await Promise.all([loadIncidents(), loadStats()]);
+  };
+
+  const resetFilters = () => {
+    setSearch('');
+    setStatusFilter('All');
+    setSeverityFilter('All');
+  };
 
   const openCreateModal = () => {
     setEditingId(null);
-    setFormData(EMPTY_FORM);
+    setFormData(EMPTY_INCIDENT_FORM);
     setFormError('');
     setShowModal(true);
   };
@@ -76,10 +131,23 @@ export default function App() {
     setShowModal(true);
   };
 
+  const handleFormChange = (field, value) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.title.trim() || !formData.service.trim() || !formData.description.trim()) {
-      setFormError('Title, Service, and Description are required.');
+    const trimmedPayload = {
+      title: formData.title.trim(),
+      service: formData.service.trim(),
+      severity: formData.severity,
+      status: formData.status,
+      description: formData.description.trim(),
+      rootCause: formData.rootCause.trim(),
+    };
+
+    if (!trimmedPayload.title || !trimmedPayload.service || !trimmedPayload.description) {
+      setFormError('Title, Affected Service, and Description are required.');
       return;
     }
 
@@ -87,12 +155,14 @@ export default function App() {
       setSaving(true);
       setFormError('');
       if (editingId) {
-        await updateIncident(editingId, formData);
+        await updateIncident(editingId, trimmedPayload);
+        showToast('Incident updated successfully.');
       } else {
-        await createIncident(formData);
+        await createIncident(trimmedPayload);
+        showToast('Incident logged successfully.');
       }
       setShowModal(false);
-      loadIncidents();
+      await refreshAll();
     } catch (err) {
       setFormError(err.response?.data?.message || 'Failed to save incident.');
     } finally {
@@ -101,208 +171,120 @@ export default function App() {
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('Delete this incident?')) return;
     try {
       await deleteIncident(id);
-      loadIncidents();
+      showToast('Incident deleted.');
+      await refreshAll();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to delete incident.');
     }
   };
 
-  // Summary counts
-  const totalCount = incidents.length;
-  const openCount = incidents.filter((i) => i.status === 'Open').length;
-  const investigatingCount = incidents.filter((i) => i.status === 'Investigating').length;
-  const resolvedCount = incidents.filter((i) => i.status === 'Resolved').length;
+  const hasActiveFilters =
+    Boolean(search.trim()) || statusFilter !== 'All' || severityFilter !== 'All';
 
   return (
     <div className="container">
       {/* Header */}
-      <div className="header">
+      <header className="header">
         <div>
           <h1>DevOps Incident & Post-Mortem Tracker</h1>
           <p>Track production incidents, root causes, and resolution progress.</p>
         </div>
-        <button className="btn btn-primary" onClick={openCreateModal}>
-          <Plus size={16} /> Log Incident
-        </button>
-      </div>
+        <div className="header-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-icon"
+            onClick={refreshAll}
+            title="Refresh incidents"
+            aria-label="Refresh incidents"
+          >
+            <RefreshCw size={15} /> Refresh
+          </button>
+          <button type="button" className="btn btn-primary" onClick={openCreateModal}>
+            <Plus size={16} /> Log Incident
+          </button>
+        </div>
+      </header>
 
-      {/* Summary Cards */}
-      <div className="stats-grid">
-        <div className="stat-card">
-          <span>Total Incidents</span>
-          <h2>{totalCount}</h2>
-        </div>
-        <div className="stat-card">
-          <span>Open</span>
-          <h2 style={{ color: '#dc2626' }}>{openCount}</h2>
-        </div>
-        <div className="stat-card">
-          <span>Investigating</span>
-          <h2 style={{ color: '#d97706' }}>{investigatingCount}</h2>
-        </div>
-        <div className="stat-card">
-          <span>Resolved</span>
-          <h2 style={{ color: '#16a34a' }}>{resolvedCount}</h2>
-        </div>
-      </div>
+      {/* Global Summary Cards */}
+      <StatsGrid stats={stats} />
 
-      {/* Filters */}
-      <div className="filters">
-        <input
-          type="text"
-          placeholder="Search by title or service..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-          <option value="All">All Statuses</option>
-          <option value="Open">Open</option>
-          <option value="Investigating">Investigating</option>
-          <option value="Resolved">Resolved</option>
-        </select>
-        <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
-          <option value="All">All Severities</option>
-          <option value="Critical">Critical</option>
-          <option value="High">High</option>
-          <option value="Medium">Medium</option>
-          <option value="Low">Low</option>
-        </select>
-      </div>
+      {/* Search & Filters */}
+      <FilterBar
+        search={search}
+        statusFilter={statusFilter}
+        severityFilter={severityFilter}
+        onSearchChange={setSearch}
+        onStatusChange={setStatusFilter}
+        onSeverityChange={setSeverityFilter}
+        onReset={resetFilters}
+      />
 
-      {error && (
-        <div className="alert-error">
-          <AlertTriangle size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-          {error}
+      {toast && (
+        <div className="toast-success" role="status">
+          <CheckCircle2 size={16} aria-hidden="true" />
+          <span>{toast}</span>
         </div>
       )}
 
-      {/* List */}
+      {error && (
+        <div className="alert-error" role="alert">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {!loading && !error && (
+        <div className="results-meta">
+          Showing <strong>{incidents.length}</strong> of <strong>{stats.total}</strong> incident
+          {stats.total === 1 ? '' : 's'}
+          {hasActiveFilters ? ' (filtered)' : ''}
+        </div>
+      )}
+
+      {/* Incident List */}
       {loading ? (
         <div className="empty-state">Loading incidents...</div>
       ) : incidents.length === 0 ? (
         <div className="empty-state">
-          No incidents found. Click <strong>Log Incident</strong> to create one.
+          {hasActiveFilters ? (
+            <>
+              No incidents match your current filters.{' '}
+              <button type="button" className="link-button" onClick={resetFilters}>
+                Clear filters
+              </button>
+            </>
+          ) : (
+            <>
+              No incidents logged yet. Click <strong>Log Incident</strong> to create one.
+            </>
+          )}
         </div>
       ) : (
-        <div className="incident-list">
+        <section className="incident-list" aria-label="Incidents list">
           {incidents.map((inc) => (
-            <div className="incident-card" key={inc._id}>
-              <div className="incident-info">
-                <div className="incident-title">
-                  <h3>{inc.title}</h3>
-                  <span className={`badge sev-${inc.severity}`}>{inc.severity}</span>
-                  <span className={`badge status-${inc.status}`}>{inc.status}</span>
-                </div>
-                <div className="incident-meta">
-                  Service: <strong>{inc.service}</strong> &bull;{' '}
-                  {new Date(inc.createdAt).toLocaleString()}
-                </div>
-                <p className="incident-desc">{inc.description}</p>
-                {inc.rootCause && (
-                  <div className="root-cause">
-                    <strong>Root Cause / Post-Mortem:</strong> {inc.rootCause}
-                  </div>
-                )}
-              </div>
-              <div className="actions">
-                <button className="btn btn-secondary btn-icon" onClick={() => openEditModal(inc)}>
-                  <Pencil size={14} /> Edit
-                </button>
-                <button className="btn btn-danger btn-icon" onClick={() => handleDelete(inc._id)}>
-                  <Trash2 size={14} /> Delete
-                </button>
-              </div>
-            </div>
+            <IncidentCard
+              key={inc._id}
+              incident={inc}
+              onEdit={openEditModal}
+              onDelete={handleDelete}
+            />
           ))}
-        </div>
+        </section>
       )}
 
       {/* Create / Edit Modal */}
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h2>{editingId ? 'Edit Incident' : 'Log New Incident'}</h2>
-            {formError && <div className="alert-error">{formError}</div>}
-            <form onSubmit={handleSubmit}>
-              <div className="form-group">
-                <label>Title *</label>
-                <input
-                  type="text"
-                  placeholder="e.g., API Gateway 502 Spike"
-                  value={formData.title}
-                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label>Affected Service *</label>
-                <input
-                  type="text"
-                  placeholder="e.g., auth-service, checkout-api"
-                  value={formData.service}
-                  onChange={(e) => setFormData({ ...formData, service: e.target.value })}
-                />
-              </div>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Severity</label>
-                  <select
-                    value={formData.severity}
-                    onChange={(e) => setFormData({ ...formData, severity: e.target.value })}
-                  >
-                    <option value="Low">Low</option>
-                    <option value="Medium">Medium</option>
-                    <option value="High">High</option>
-                    <option value="Critical">Critical</option>
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label>Status</label>
-                  <select
-                    value={formData.status}
-                    onChange={(e) => setFormData({ ...formData, status: e.target.value })}
-                  >
-                    <option value="Open">Open</option>
-                    <option value="Investigating">Investigating</option>
-                    <option value="Resolved">Resolved</option>
-                  </select>
-                </div>
-              </div>
-              <div className="form-group">
-                <label>Description *</label>
-                <textarea
-                  rows="3"
-                  placeholder="Describe the impact and symptoms..."
-                  value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label>Root Cause / Post-Mortem Notes</label>
-                <textarea
-                  rows="2"
-                  placeholder="Optional: what caused it and how it was fixed?"
-                  value={formData.rootCause}
-                  onChange={(e) => setFormData({ ...formData, rootCause: e.target.value })}
-                />
-              </div>
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowModal(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Create Incident'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <IncidentModal
+          editingId={editingId}
+          formData={formData}
+          formError={formError}
+          saving={saving}
+          onChange={handleFormChange}
+          onSubmit={handleSubmit}
+          onClose={() => setShowModal(false)}
+        />
       )}
     </div>
   );
