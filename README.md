@@ -254,16 +254,33 @@ The following end-to-end API checks were executed against MongoDB Atlas (and the
 
 Throughout development, I used the **Code0 (CodeZero) VS Code extension** (`frigga.code0`) to review changes, reason about edge cases, and validate error-handling behavior rather than blindly accepting generated code.
 
+### Recorded Code0 Review Output (`screenshots/code0-review.png`)
+
+When running **CodeZero → `review all changes`** (`planning` mode, `Code-Zero` agent) on the backend updates, Code0 produced the following review output:
+
+> **Verdict:** keep `res.statusCode === 200 ? 500 : res.statusCode` unchanged.
+>
+> **Change 2 — `incidentController.js`: 404 throw → direct 404 JSON — APPROVED**
+>
+> Both reviewers found this safe and correct for `getIncidentById`, `updateIncident`, and `deleteIncident`:
+> - `return res.status(404).json({ message: 'Incident not found' })` short-circuits cleanly (no `"headers already sent"` error), produces the same `{ message }` response shape the error handler uses, and avoids routing a normal 404 through error middleware/logging.
+> - `CastError → 400` still flows through `errorHandler` intact (invalid ID → Mongoose `CastError` → `400` `'Invalid incident ID format'`).
+> - `ValidationError → 400` still intact (`runValidators: true` on `findByIdAndUpdate`).
+>
+> **Missing (optional):** No test suite is available in this environment to run automatically. Suggested manual checks once applied:
+> - Malformed ObjectId → `400` `{ message: 'Invalid incident ID format' }`
+> - Valid-but-nonexistent ID → `404` `{ message: 'Incident not found' }`
+
 ### Specific Development Activities
 
 1. **Reviewing Controller 404 Error Handling (`server/controllers/incidentController.js`)**
-   - **How Code0 helped:** Reviewed the refactor from throwing an error after `res.status(404)` to returning `res.status(404).json({ message: 'Incident not found' })` directly in `getIncidentById`, `updateIncident`, and `deleteIncident`.
-   - **Independent verification:** Confirmed that `CastError` (invalid `ObjectId`) and `ValidationError` still flow cleanly through `errorHandler`, verified response shapes matched `{ message }`, and tested both invalid and nonexistent IDs directly against the live API.
-   - **Outcome:** Cleaner, more predictable 404 responses with no risk of `"headers already sent"` issues (shown in `screenshots/code0-review.png`).
+   - **How Code0 helped:** Reviewed the refactor from throwing an error after `res.status(404)` to returning `res.status(404).json({ message: 'Incident not found' })` directly in `getIncidentById`, `updateIncident`, and `deleteIncident`, and approved the change as shown above.
+   - **Independent verification:** Confirmed that `CastError` (invalid `ObjectId`) and `ValidationError` still flow cleanly through `errorHandler`, verified response shapes matched `{ message }`, and tested both invalid and nonexistent IDs directly against the live MongoDB Atlas API.
+   - **Outcome:** Cleaner, more predictable 404 responses with no risk of `"headers already sent"` errors (`screenshots/code0-review.png`).
 
-2. **Designing & Validating Error-Handling Edge Cases (`server/middleware/errorHandler.js`)**
-   - **How Code0 helped:** Highlighted manual test scenarios to check (malformed `ObjectId` → `400`, valid-but-missing `ObjectId` → `404`, and `ValidationError` → `400`).
-   - **Independent verification:** Extended the middleware to also handle malformed JSON payloads (`SyntaxError` → `400`), duplicate key errors (`11000` → `409`), and unknown routes (`404` JSON), then covered every branch with automated `node:test` assertions.
+2. **Validating Error-Handling Edge Cases (`server/middleware/errorHandler.js`)**
+   - **How Code0 helped:** Confirmed keeping `res.statusCode === 200 ? 500 : res.statusCode` unchanged and highlighted the exact status-code checks to verify (malformed `ObjectId` → `400`, valid-but-missing `ObjectId` → `404`, and `ValidationError` → `400`).
+   - **Independent verification:** Extended the middleware to also handle malformed JSON payloads (`SyntaxError` → `400`), duplicate key errors (`11000` → `409`), and unknown routes (`404` JSON), then verified every branch with automated `node:test` assertions.
    - **Outcome:** Consistent JSON error responses across all invalid request paths.
 
 3. **Schema & Controller Hardening (`server/models/Incident.js`, `server/controllers/incidentController.js`)**
@@ -277,9 +294,9 @@ Throughout development, I used the **Code0 (CodeZero) VS Code extension** (`frig
    - **Outcome:** Maintainable, responsive UI with accurate KPI cards and inline delete confirmation.
 
 5. **Automated Test Suite & Verification (`server/tests/api.test.js`)**
-   - **How Code0 helped:** Pointed out in the review session that no automated test suite existed in the workspace and suggested key edge-case checks to cover.
-   - **Independent verification:** Created a zero-dependency `node:test` suite covering model validation, helper functions, error-handler mappings, and HTTP routes, fixed Mongoose 9 deprecation warnings (`validateSync` → `validate`), and verified all 13 tests pass plus live Atlas round-trip testing.
-   - **Outcome:** Repeatable `npm test` verification without external test framework overhead.
+   - **How Code0 helped:** Flagged in the review output that no automated test suite existed in the environment and listed the key edge-case checks to run.
+   - **Independent verification:** Built a zero-dependency `node:test` suite covering model validation, helper functions, error-handler mappings, and HTTP routes, replaced deprecated `validateSync` calls with `validate` for Mongoose 9 compatibility, and verified all 13 tests pass plus live Atlas round-trip testing.
+   - **Outcome:** Repeatable `npm test` verification with zero external test framework overhead.
 
 ---
 
